@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.speech.tts.TextToSpeech
 import android.webkit.JavascriptInterface
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -26,6 +27,7 @@ import androidx.work.Data
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -35,17 +37,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private lateinit var webView: WebView
     private lateinit var sensorManager: SensorManager
-    private var stepSensor: Sensor? = null
+    private var stepCounter: Sensor? = null
+    private var tts: TextToSpeech? = null
 
-    private val locationReceiver = object : BroadcastReceiver() {
+    private val telemetryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != TrackingService.ACTION_LOCATION_UPDATE) return
-            val lat = intent.getDoubleExtra("lat", 0.0)
-            val lon = intent.getDoubleExtra("lon", 0.0)
-            val speed = intent.getDoubleExtra("speed", 0.0)
-            val acc = intent.getDoubleExtra("accuracy", 99.0)
+            if (intent?.action != TrackingService.ACTION_TELEMETRY) return
+            val json = intent.getStringExtra("json") ?: return
+            val quoted = JSONObject.quote(json)
             webView.post {
-                webView.evaluateJavascript("window.onNativeLocationUpdate($lat, $lon, $speed, $acc);", null)
+                webView.evaluateJavascript("window.onNativeWorkoutTelemetry($quoted);", null)
             }
         }
     }
@@ -53,8 +54,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         requestRuntimePermissions()
+
+        tts = TextToSpeech(this) { status ->
+            if (status == TextToSpeech.SUCCESS) tts?.language = Locale.US
+        }
 
         webView = WebView(this)
         setContentView(webView)
@@ -70,7 +74,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         webView.loadUrl("file:///android_asset/index.html")
 
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
-        stepSensor = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
+        stepCounter = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
     }
 
     private fun requestRuntimePermissions() {
@@ -84,22 +88,25 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             perms.add(Manifest.permission.POST_NOTIFICATIONS)
         }
-        ActivityCompat.requestPermissions(this, perms.toTypedArray(), 101)
+        ActivityCompat.requestPermissions(this, perms.toTypedArray(), 202)
     }
 
     override fun onResume() {
         super.onResume()
-        stepSensor?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
-        }
-        val filter = IntentFilter(TrackingService.ACTION_LOCATION_UPDATE)
-        ContextCompat.registerReceiver(this, locationReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        stepCounter?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
+        val filter = IntentFilter(TrackingService.ACTION_TELEMETRY)
+        ContextCompat.registerReceiver(this, telemetryReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     override fun onPause() {
         super.onPause()
         sensorManager.unregisterListener(this)
-        try { unregisterReceiver(locationReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(telemetryReceiver) } catch (_: Exception) {}
+    }
+
+    override fun onDestroy() {
+        tts?.shutdown()
+        super.onDestroy()
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
@@ -142,6 +149,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
 
         @JavascriptInterface
+        fun speak(text: String) {
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ui_cue")
+        }
+
+        @JavascriptInterface
         fun scheduleWaterReminder(enabled: Boolean, intervalMinutes: Int, userName: String) {
             val wm = WorkManager.getInstance(applicationContext)
             if (!enabled) {
@@ -153,11 +165,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             val req = PeriodicWorkRequestBuilder<ReminderWorker>(safeMin, TimeUnit.MINUTES)
                 .setInputData(data)
                 .build()
-            wm.enqueueUniquePeriodicWork(
-                "pulse_water_reminder",
-                ExistingPeriodicWorkPolicy.UPDATE,
-                req
-            )
+            wm.enqueueUniquePeriodicWork("pulse_water_reminder", ExistingPeriodicWorkPolicy.UPDATE, req)
         }
 
         @JavascriptInterface
@@ -166,16 +174,29 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
 
         @JavascriptInterface
-        fun startGpsTracking(mode: String) {
+        fun startWorkout(mode: String, voiceEnabled: Boolean) {
             val intent = Intent(this@MainActivity, TrackingService::class.java).apply {
                 putExtra("mode", mode)
+                putExtra("voice", voiceEnabled)
             }
             ContextCompat.startForegroundService(this@MainActivity, intent)
         }
 
         @JavascriptInterface
-        fun stopGpsTracking() {
-            stopService(Intent(this@MainActivity, TrackingService::class.java))
+        fun togglePauseWorkout(paused: Boolean) {
+            val intent = Intent(this@MainActivity, TrackingService::class.java).apply {
+                action = TrackingService.ACTION_PAUSE
+                putExtra("paused", paused)
+            }
+            startService(intent)
+        }
+
+        @JavascriptInterface
+        fun stopWorkout() {
+            val intent = Intent(this@MainActivity, TrackingService::class.java).apply {
+                action = TrackingService.ACTION_STOP
+            }
+            startService(intent)
         }
     }
 }

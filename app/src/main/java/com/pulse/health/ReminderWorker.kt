@@ -9,6 +9,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import java.util.Calendar
 
 class ReminderWorker(
     private val context: Context,
@@ -16,6 +17,12 @@ class ReminderWorker(
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
+        // Respect Quiet Hours: 10:30 PM (22:30) to 7:00 AM (07:00)
+        val cal = Calendar.getInstance()
+        val minutesOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        if (minutesOfDay >= 22 * 60 + 30 || minutesOfDay < 7 * 60) {
+            return Result.success()
+        }
         val userName = inputData.getString("userName") ?: "Friend"
         showHydrationNotification(context, userName)
         return Result.success()
@@ -33,7 +40,7 @@ class ReminderWorker(
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
                     enableVibration(true)
-                    vibrationPattern = longArrayOf(0, 120, 80, 120)
+                    vibrationPattern = longArrayOf(0, 110, 70, 110)
                 }
                 nm.createNotificationChannel(ch)
             }
@@ -51,7 +58,8 @@ class ReminderWorker(
                 .setContentTitle("Hi $userName, time to hydrate")
                 .setContentText("Drink a 250 ml glass of water and log it in Pulse.")
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setVibrate(longArrayOf(0, 120, 80, 120))
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setVibrate(longArrayOf(0, 110, 70, 110))
                 .setAutoCancel(true)
                 .setContentIntent(pi)
                 .build()
